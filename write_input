@@ -15,6 +15,52 @@ import argparse
 import sys
 from textwrap import dedent
 
+OLD_TEMPLATE_RUN1 = """\
+dt {dt}
+totalSimulationTime {totalSimulationTime}
+denovo_rate_multiply_by {denovoSeedingRateScalingFactor}
+snapshotTime {snapshotTime}
+numThreads {num_threads}
+persistenceLength 17.0
+eta 1.05
+temperature 300.0
+thermalForcesOn false
+filamentBondK 1000.0
+branchAngleK 1.0
+numMonomersPerBead 37
+severCrosslinksWithExtension false
+waitTime {turnoverWaitTime}
+zetaBeadScalingFactor {zetaNuclBeadScalingFactor}
+maxFilLenBeforeDeletion {maxFilLenBeforeDeletion}
+excludedVolOn true
+outputName {denovoSeedingRateScalingFactor}x{zetaNuclBeadScalingFactor}e{maxFilLenBeforeDeletion}b{distFromSurfBeyondWhichTinyClustersAreDeleted}umRun{run}
+"""
+
+OLD_TEMPLATE_RUN_NOT1 = """\
+dt {dt}
+totalSimulationTime {totalSimulationTime}
+denovo_rate_multiply_by {denovoSeedingRateScalingFactor}
+snapshotTime {snapshotTime}
+numThreads {num_threads}
+persistenceLength 17.0
+eta 1.05
+temperature 300.0
+thermalForcesOn false
+filamentBondK 1000.0
+branchAngleK 1.0
+numMonomersPerBead 37
+severCrosslinksWithExtension false
+waitTime {turnoverWaitTime}
+zetaBeadScalingFactor {zetaNuclBeadScalingFactor}
+maxFilLenBeforeDeletion {maxFilLenBeforeDeletion}
+excludedVolOn true
+outputName {denovoSeedingRateScalingFactor}x{zetaNuclBeadScalingFactor}e{maxFilLenBeforeDeletion}b{distFromSurfBeyondWhichTinyClustersAreDeleted}umRun{run}
+"
+positions last-{denovoSeedingRateScalingFactor}x{zetaNuclBeadScalingFactor}e{maxFilLenBeforeDeletion}b{distFromSurfBeyondWhichTinyClustersAreDeleted}umRun{prev_run}.xyz
+angles last-{denovoSeedingRateScalingFactor}x{zetaNuclBeadScalingFactor}e{maxFilLenBeforeDeletion}b{distFromSurfBeyondWhichTinyClustersAreDeleted}umRun{prev_run}.ang
+bonds last-{denovoSeedingRateScalingFactor}x{zetaNuclBeadScalingFactor}e{maxFilLenBeforeDeletion}b{distFromSurfBeyondWhichTinyClustersAreDeleted}umRun{prev_run}.bnd
+"""
+
 TEMPLATE_RUN1 = """\
 dt {dt}
 totalSimulationTime {totalSimulationTime}
@@ -96,15 +142,22 @@ def parse_args() -> argparse.Namespace:
         "--dry_run", action="store_true",
         help="Print filenames without writing files.",
     )
+    p.add_argument(
+        "--v", required=True, choices=["old", "new"],
+        help="Template version to use: 'old' or 'new'",
+    )
     return p.parse_args()
 
 def main():
     args = parse_args()
     args.out_dir.mkdir(parents=True, exist_ok=True)
     prev_run = args.run - 1 if args.run > 1 else args.run
-    
-    # Select template based on run number
-    template = TEMPLATE_RUN1 if args.run == 1 else TEMPLATE_RUN_NOT1
+
+    # Select template based on run number and version
+    if args.v == "old":
+        template = OLD_TEMPLATE_RUN1 if args.run == 1 else OLD_TEMPLATE_RUN_NOT1
+    else:
+        template = TEMPLATE_RUN1 if args.run == 1 else TEMPLATE_RUN_NOT1
 
     for sr in args.sr:
         for drag in args.drag:
