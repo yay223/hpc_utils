@@ -1,0 +1,140 @@
+#!~/"HPC jobs"/sep2025/.venv/bin/python
+"""
+write_input.py — generate input-*.txt files for simulation runs.
+
+Examples
+--------
+# basic (single combo)
+python write_input.py --sr 20 --drag 1.5 --max_fil_len 10 --dist_surf 0.50 --num_cores 8
+
+# multiple combinations
+python write_input.py --sr 20 30 40 --drag 1.05 1.5 2.0 --num_cores 4 8 --run 2
+"""
+from pathlib import Path
+import argparse
+import sys
+from textwrap import dedent
+
+TEMPLATE_RUN1 = """\
+dt {dt}
+totalSimulationTime {totalSimulationTime}
+denovoSeedingRateScalingFactor {denovoSeedingRateScalingFactor}
+snapshotTime {snapshotTime}
+numThreads {num_threads}
+turnoverWaitTime {turnoverWaitTime}
+maxFilLenBeforeDeletion {maxFilLenBeforeDeletion}
+distFromSurfBeyondWhichTinyClustersAreDeleted {distFromSurfBeyondWhichTinyClustersAreDeleted}
+zetaNuclBeadScalingFactor {zetaNuclBeadScalingFactor}
+outputName {denovoSeedingRateScalingFactor}x{zetaNuclBeadScalingFactor}e{maxFilLenBeforeDeletion}b{distFromSurfBeyondWhichTinyClustersAreDeleted}umRun{run}
+"""
+
+
+TEMPLATE_RUN_NOT1 = """\
+dt {dt}
+totalSimulationTime {totalSimulationTime}
+denovoSeedingRateScalingFactor {denovoSeedingRateScalingFactor}
+snapshotTime {snapshotTime}
+numThreads {num_threads}
+turnoverWaitTime {turnoverWaitTime}
+maxFilLenBeforeDeletion {maxFilLenBeforeDeletion}
+distFromSurfBeyondWhichTinyClustersAreDeleted {distFromSurfBeyondWhichTinyClustersAreDeleted}
+zetaNuclBeadScalingFactor {zetaNuclBeadScalingFactor}
+outputName {denovoSeedingRateScalingFactor}x{zetaNuclBeadScalingFactor}e{maxFilLenBeforeDeletion}b{distFromSurfBeyondWhichTinyClustersAreDeleted}umRun{run}
+positions last-{denovoSeedingRateScalingFactor}x{zetaNuclBeadScalingFactor}e{maxFilLenBeforeDeletion}b{distFromSurfBeyondWhichTinyClustersAreDeleted}umRun{prev_run}.xyz
+angles last-{denovoSeedingRateScalingFactor}x{zetaNuclBeadScalingFactor}e{maxFilLenBeforeDeletion}b{distFromSurfBeyondWhichTinyClustersAreDeleted}umRun{prev_run}.ang
+bonds last-{denovoSeedingRateScalingFactor}x{zetaNuclBeadScalingFactor}e{maxFilLenBeforeDeletion}b{distFromSurfBeyondWhichTinyClustersAreDeleted}umRun{prev_run}.bnd
+"""
+
+def parse_args() -> argparse.Namespace:
+    p = argparse.ArgumentParser(description="Generate input-*.txt files.")
+    p.add_argument("--dt", type=float, default=0.000035,
+        help="Time step size (default: 0.000035)",
+    )
+    p.add_argument("--totalSimulationTime", type=float, default=1000.0,
+        help="Total simulation time in seconds (default: 1000.0)",
+    )
+    p.add_argument(
+        "--snapshotTime", type=float, default=3.5,
+        help="Time interval between snapshots in seconds (default: 3.5)",
+    )
+    p.add_argument(
+        "--wait_time", type=float, default=200.0,
+        help="Turnover wait time in seconds (default: 200.0)",
+    )
+    p.add_argument(
+        "--max_fil_len", type=float, default=10.0,
+        help="Maximum filament length before deletion (default: 10.0)",
+    )
+    p.add_argument(
+        "--dist_surf", type=float, default=0.5,
+        help="Distance from surface beyond which tiny clusters are deleted (default: 0.5)",
+    )
+    
+    p.add_argument(
+        "--sr", nargs="+", type=float,
+        default=[1],
+        help="List of seeding rate scaling factors (default: 1)",
+    )
+    p.add_argument(
+        "--drag", nargs="+", type=float,
+        default=[1],
+        help='List of drag scaling factors (default: 1)',
+    )
+    p.add_argument(
+        "--run", type=int, default=1,
+        help="Run number for outputName suffix (default: 1)",
+    )
+    p.add_argument(
+        "--num_cores", nargs="+", type=int, default=[1],
+        help="List of core counts (default: 1)",
+    )
+    p.add_argument(
+        "--out_dir", type=Path, default=Path.cwd(),
+        help="Directory to write files (default: current directory)",
+    )
+    p.add_argument(
+        "--dry_run", action="store_true",
+        help="Print filenames without writing files.",
+    )
+    return p.parse_args()
+
+def main():
+    args = parse_args()
+    args.out_dir.mkdir(parents=True, exist_ok=True)
+    prev_run = args.run - 1 if args.run > 1 else args.run
+    
+    # Select template based on run number
+    template = TEMPLATE_RUN1 if args.run == 1 else TEMPLATE_RUN_NOT1
+
+    for sr in args.sr:
+        for drag in args.drag:
+            for nc in args.num_cores:
+                # Use compact formatting for values in filenames (avoid trailing zeros when possible)
+                e_str = f"{args.max_fil_len:g}"
+                b_str = f"{args.dist_surf:.2f}"
+                drag_str = f"{drag:g}"
+                fname = args.out_dir / f"input-{sr}x{drag_str}e{e_str}b{b_str}um{nc}nc.txt"
+                if args.dry_run:
+                    print(f"[DRY-RUN] Would write {fname}")
+                    continue
+                text = template.format(
+                    dt=args.dt,
+                    totalSimulationTime=args.totalSimulationTime,
+                    denovoSeedingRateScalingFactor=sr,
+                    snapshotTime=args.snapshotTime,
+                    num_threads=nc,
+                    turnoverWaitTime=args.wait_time,
+                    maxFilLenBeforeDeletion=args.max_fil_len,
+                    distFromSurfBeyondWhichTinyClustersAreDeleted=args.dist_surf,
+                    zetaNuclBeadScalingFactor=drag,
+                    run=args.run,
+                    prev_run=prev_run,
+                )
+                fname.write_text(dedent(text))
+                print(f"Wrote {fname}")
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit(130)

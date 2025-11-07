@@ -1,0 +1,217 @@
+#!/usr/bin/env python3
+"""
+batch_subRap.py — submit all input-*.txt cases (no external subRapBatchComp needed).
+
+What it does for each input file:
+    1) finds input-*.txt files,
+    2) creates a directory named after the stem (e.g., 20x1.05e10b0.50um),
+    3) copies the input file into that directory,
+    4) generates a SLURM job script (equivalent to subRapBatchComp) and optionally submits it with sbatch.
+
+Examples
+--------
+python batch_subRap.py --main ./main
+python batch_subRap.py --main ./bin/main --partition rapids --run_num 2 --yes
+python batch_subRap.py --main ./main --glob 'input-*.txt' --dry-run
+"""
+from pathlib import Path
+import argparse
+import shutil
+import subprocess
+import sys
+import tempfile
+
+# Embedded configuration from subRapBatchComp
+MAX_HOURS = {
+    "lts": 72, "ltsGpu": 72, "im1080": 48, "im1080Gpu": 48,
+    "eng": 72, "engGpu": 72, "engc": 72, "enge": 72, "engi": 72,
+    "himem": 72, "im2080": 48, "im2080Gpu": 48, "chem": 48, "health": 48,
+    "hawkcpu": 72, "hawkMem": 72, "hawkGpu": 72, "infoLab": 72,
+    "piscesGpuOnly": 24, "ima40Gpu": 48, "rapids": 72,
+}
+
+CORES = {
+    "lts": 19, "ltsGpu": 20, "im1080": 20, "im1080Gpu": 24,
+    "eng": 22, "engGpu": 24, "engc": 24, "enge": 36, "engi": 36,
+    "himem": 16, "im2080": 28, "im2080Gpu": 36, "chem": 36, "health": 36,
+    "hawkcpu": 52, "hawkMem": 52, "hawkGpu": 48, "infoLab": 52,
+    "piscesGpuOnly": 10, "ima40Gpu": 4, "rapids": 64,
+}
+
+def parse_args() -> argparse.Namespace:
+    p = argparse.ArgumentParser(description="Submit batch jobs without external subRapBatchComp; generates and submits sbatch scripts.")
+    p.add_argument(
+        "--main", type=Path, required=True,
+        help="Path to compiled main executable.",
+    )
+    p.add_argument(
+        "--glob", type=str, default="input-*.txt",
+        help="Glob pattern to find input files (default: input-*.txt)",
+    )
+    p.add_argument(
+        "--partition", type=str, default="rapids",
+        help="SLURM partition to use (default: rapids)",
+    )
+    p.add_argument(
+        "--run_num", type=str, default="1",
+        help="Run number of simulation to embed in job/outputs (equivalent to subRapBatchComp arg4; default: 1).",
+    )
+    p.add_argument(
+        "--run_time", type=float, default=None,
+        help="Override the walltime in hours (default: uses partition defaults).",
+    )
+    p.add_argument(
+        "--yes", action="store_true",
+        help="Auto-answer 'y' to confirmation (default: prompt is still auto-confirmed).",
+    )
+    p.add_argument(
+        "--inputs_dir", type=Path, default=Path.cwd(),
+        help="Directory containing input files (default: current directory).",
+    )
+    p.add_argument(
+        "--num_cores", type=int, default=None,
+        help="Override the number of cores (default: uses partition defaults).",
+    )
+    p.add_argument(
+        "--dry_run", action="store_true",
+        help="Print actions without performing them.",
+    )
+    return p.parse_args()
+
+def ensure_tool_in_path(tool: str) -> bool:
+    return shutil.which(tool) is not None
+
+def format_time_limit(hours: int) -> str:
+    return f"{int(hours):02d}:00:00"
+
+def generate_job_script(*, workdir: Path, partition: str, main_file: Path, jobname: str, input_file: str, run_number: str, run_time=None, num_cores: int = None) -> str:
+    if partition not in CORES or partition not in MAX_HOURS:
+        known = ", ".join(sorted(CORES.keys()))
+        raise ValueError(f"Unknown or unsupported partition: '{partition}'. Known partitions: {known}")
+
+    if num_cores is not None:
+        cpus_per_task = num_cores
+    else:
+        cpus_per_task = CORES[partition]
+    ntasks = CORES[partition]
+    # Allow caller to override the default partition walltime
+    time_hours = int(run_time) if run_time is not None else MAX_HOURS[partition]
+    time_limit = format_time_limit(time_hours)
+
+    # Absolute paths to avoid cwd confusion on cluster nodes
+    workdir_str = str(workdir)
+    main_str = str(main_file.resolve())
+
+    outfile = f"{workdir_str}/{jobname}Run{run_number}-%j.out"
+    errfile = f"{workdir_str}/{jobname}Run{run_number}-%j.err"
+
+    script = f"""#!/bin/bash
+#SBATCH -J "{jobname}Run{run_number}"
+#SBATCH -o "{outfile}"
+#SBATCH -e "{errfile}"
+#SBATCH --partition={partition}
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task={cpus_per_task}
+#SBATCH -t {time_limit}
+#SBATCH -A div206_2526
+#SBATCH --mail-user=yay223@lehigh.edu
+#SBATCH --mail-type=ALL
+
+cd "{workdir_str}"
+
+"{main_str}" "{input_file}" > "{jobname}Run{run_number}-output.txt"
+"""
+    return script
+def main():
+    args = parse_args()
+
+    # If run_time wasn't provided, use partition defaults
+    if args.run_time is None:
+        args.run_time = MAX_HOURS.get(args.partition, MAX_HOURS["rapids"])
+
+    # Basic checks
+    if not args.main.exists():
+        print(f"error: main executable not found at {args.main}", file=sys.stderr)
+        sys.exit(2)
+    # We don't require subRapBatchComp anymore; for actual submission, ensure sbatch exists.
+    inputs = sorted(args.inputs_dir.glob(args.glob))
+    if not inputs:
+        print(f"No inputs matched pattern '{args.glob}' in {args.inputs_dir}")
+        sys.exit(0)
+
+    for input_file in inputs:
+        stem = input_file.stem.replace("input-", "")
+        case_dir = input_file.parent / stem
+        print(f"==> Preparing {stem}")
+        try:
+            job_script = generate_job_script(
+                workdir=case_dir,
+                partition=args.partition,
+                main_file=args.main,
+                jobname=stem,
+                input_file=input_file.name,
+                run_number=args.run_num,
+                run_time=args.run_time,
+                num_cores=args.num_cores,
+            )
+        except ValueError as e:
+            print(f"error: {e}", file=sys.stderr)
+            continue
+
+        if args.dry_run:
+            print(f"[DRY-RUN] Would create: {case_dir}")
+            print(f"[DRY-RUN] Would copy:   {input_file.name} -> {case_dir / input_file.name}")
+            print("[DRY-RUN] ===== Generated SLURM job script =====")
+            print(job_script)
+            print("[DRY-RUN] ======================================")
+            print("[DRY-RUN] Would submit with: sbatch <jobfile>")
+            continue
+
+        case_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(input_file, case_dir / input_file.name)
+
+        # Write job script to a temp file, display it, and conditionally submit
+        with tempfile.NamedTemporaryFile(mode="w", delete=False, suffix=".sbatch") as tf:
+            tf.write(job_script)
+            jobfile_path = Path(tf.name)
+
+        print("===== Generated SLURM job script =====")
+        print(job_script)
+        print("======================================")
+
+        # Save a copy as submit.sh in the case directory
+        shutil.copy2(jobfile_path, case_dir / "submit.sh")
+
+        do_submit = args.yes
+        if not args.yes:
+            try:
+                resp = input("Submit this job? [y/N]: ").strip()
+                do_submit = resp.lower().startswith("y")
+            except EOFError:
+                do_submit = False
+
+        if do_submit:
+            if not ensure_tool_in_path("sbatch"):
+                print("error: 'sbatch' not found in PATH; cannot submit.", file=sys.stderr)
+            else:
+                try:
+                    subprocess.run(["sbatch", str(jobfile_path)], cwd=case_dir, check=True)
+                    print(f"Submitting job to partition '{args.partition}' with {CORES[args.partition]} CPUs for {MAX_HOURS[args.partition]} hours...")
+                    print(f"Submitted {stem}")
+                except subprocess.CalledProcessError as e:
+                    print(f"Submission failed for {stem} (exit {e.returncode}).", file=sys.stderr)
+        else:
+            print("Job submission cancelled.")
+            try:
+                jobfile_path.unlink(missing_ok=True)
+            except Exception:
+                pass
+
+    print("All submissions attempted.")
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit(130)
